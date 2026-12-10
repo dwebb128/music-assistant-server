@@ -99,7 +99,6 @@ class _FakePlexAlbum:
         self.year = year
         self.studio = None
         self.parentTitle = "Author 1"
-        self.grandparentTitle = None
         self.summary = ""
         self.genres: list[Any] | None = None
         self._data = _FakePlexData({"title": title, "key": key})
