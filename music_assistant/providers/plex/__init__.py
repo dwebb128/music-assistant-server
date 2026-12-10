@@ -2100,9 +2100,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 )
             },
         )
-        # Author: parentTitle is the album artist; grandparentTitle is the album
-        # artist parent (for multi-level nesting in Plex). Some setups vary.
-        if author_name := plex_album.parentTitle or plex_album.grandparentTitle:
+        # parentTitle is the album artist, which holds the author in an audiobook library
+        if author_name := plex_album.parentTitle:
             audiobook.authors = UniqueList([author_name])
         if plex_album.summary:
             audiobook.metadata.description = plex_album.summary
@@ -2199,8 +2198,7 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 )
             },
         )
-        publisher = plex_album.studio or plex_album.parentTitle or plex_album.grandparentTitle
-        if publisher:
+        if publisher := plex_album.studio or plex_album.parentTitle:
             podcast.publisher = publisher
         if plex_album.summary:
             podcast.metadata.description = plex_album.summary
