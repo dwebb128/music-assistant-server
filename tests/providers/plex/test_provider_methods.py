@@ -151,7 +151,6 @@ class FakePlexAlbum:
         self.year = None
         self.studio = None
         self.parentTitle = None
-        self.grandparentTitle = None
         self.viewCount = view_count
         self.lastViewedAt = last_viewed_at
         self.duration = album_duration
@@ -250,6 +249,42 @@ def _make_stream_track(container: str = "flac", has_audio_streams: bool = True) 
 
     plex_track.media = [media]
     return plex_track
+
+
+# ---------------------------------------------------------------------------
+# Audiobook and podcast parsing
+# ---------------------------------------------------------------------------
+
+
+class TestParseAlbumWithoutArtist:
+    """A Plex album has no grandparentTitle, so a missing album artist must not fall back to it."""
+
+    @pytest.mark.asyncio
+    async def test_audiobook_without_album_artist(self, audiobook_provider: Any) -> None:
+        """An audiobook album without an album artist should parse without authors."""
+        audiobook = await audiobook_provider._parse_audiobook(_make_album([]))
+
+        assert audiobook.name == "Test Album"
+        assert not audiobook.authors
+
+    @pytest.mark.asyncio
+    async def test_audiobook_author_from_album_artist(self, audiobook_provider: Any) -> None:
+        """The album artist should become the audiobook author."""
+        album = _make_album([])
+        album.parentTitle = "Some Author"
+        audiobook = await audiobook_provider._parse_audiobook(album)
+
+        assert list(audiobook.authors) == ["Some Author"]
+
+    @pytest.mark.asyncio
+    async def test_podcast_without_studio_or_album_artist(self, podcast_provider: Any) -> None:
+        """A podcast album without studio or album artist should parse without a publisher."""
+        album = _make_album([], title="Test Podcast")
+        album.genres = []
+        podcast = await podcast_provider._parse_podcast(album)
+
+        assert podcast.name == "Test Podcast"
+        assert not podcast.publisher
 
 
 # ---------------------------------------------------------------------------
