@@ -131,6 +131,9 @@ class FakePlexTrack:
     def updateTimeline(self, offset_ms: int, *, state: str, duration: int | None = None) -> None:  # noqa: N802, D102
         pass
 
+    def markUnplayed(self) -> None:  # noqa: N802, D102
+        pass
+
 
 class FakePlexAlbum:
     """Minimal PlexAlbum stub for testing."""
@@ -1180,6 +1183,81 @@ class TestOnPlayed:
             call_info[0] == track.updateTimeline and call_info[2].get("state") == "playing"
             for call_info in call_log
         )
+
+    @pytest.mark.asyncio
+    async def test_skip_back_clears_later_track_progress(self, audiobook_provider: Any) -> None:
+        """Later tracks holding a position are unscrobbled, earlier ones are left alone."""
+        first = FakePlexTrack(key="/1", duration=10000, track_number=1, view_offset=9000)
+        second = FakePlexTrack(key="/2", duration=10000, track_number=2)
+        third = FakePlexTrack(key="/3", duration=10000, track_number=3, view_offset=5000)
+        fourth = FakePlexTrack(key="/4", duration=10000, track_number=4)
+        album = _make_album([first, second, third, fourth], key="/library/metadata/100")
+        call_log = self._setup_call_log(audiobook_provider, album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=15,
+            media_item=MagicMock(),
+        )
+
+        unplayed = [
+            call_info[0]
+            for call_info in call_log
+            if getattr(call_info[0], "__name__", None) == "markUnplayed"
+        ]
+        assert unplayed == [third.markUnplayed]
+        assert third.viewOffset == 0
+        assert first.viewOffset == 9000
+        # the resume position now comes from the track just written, not the stale later one
+        second.viewOffset = 5000
+        assert await audiobook_provider._calc_resume_position_ms(album, False) == 15000
+
+    @pytest.mark.asyncio
+    async def test_no_stale_progress_writes_nothing_extra(self, audiobook_provider: Any) -> None:
+        """Without a position on a later track, only the timeline is updated."""
+        tracks = [
+            FakePlexTrack(key="/1", duration=10000, track_number=1),
+            FakePlexTrack(key="/2", duration=10000, track_number=2),
+        ]
+        album = _make_album(tracks, key="/library/metadata/100")
+        call_log = self._setup_call_log(audiobook_provider, album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=5,
+            media_item=MagicMock(),
+        )
+
+        assert not any(
+            getattr(call_info[0], "__name__", None) == "markUnplayed" for call_info in call_log
+        )
+
+    @pytest.mark.asyncio
+    async def test_podcast_episode_keeps_other_episodes_progress(
+        self, podcast_provider: Any
+    ) -> None:
+        """Podcast episodes are separate items, so other episodes keep their positions."""
+        first = FakePlexTrack(key="/1", duration=10000, track_number=1)
+        second = FakePlexTrack(key="/2", duration=10000, track_number=2, view_offset=5000)
+        album = _make_album([first, second], key="/library/metadata/100")
+        call_log = self._setup_call_log(podcast_provider, album)
+
+        await podcast_provider.on_played(
+            MediaType.PODCAST,
+            "podcast:/library/metadata/100",
+            fully_played=False,
+            position=5,
+            media_item=MagicMock(),
+        )
+
+        assert not any(
+            getattr(call_info[0], "__name__", None) == "markUnplayed" for call_info in call_log
+        )
+        assert second.viewOffset == 5000
 
 
 class TestGetResumePosition:
