@@ -76,6 +76,11 @@ CONF_PAUSE_TIMEOUT = "pause_timeout"
 DEFAULT_PAUSE_TIMEOUT = 30
 PAUSE_TIMEOUT_RANGE = (30, BUFFER_INACTIVITY_TIMEOUT - 60)
 
+# seconds a rewind press jumps back in an audiobook, whatever amount the client asked for
+CONF_AUDIOBOOK_SKIP_BACK = "audiobook_skip_back"
+DEFAULT_AUDIOBOOK_SKIP_BACK = 10
+AUDIOBOOK_SKIP_BACK_RANGE = (5, 300)
+
 CONF_SMART_SHUFFLE_ENABLED = "smart_shuffle_enabled"
 CONF_SMART_SHUFFLE_SONG_RECENCY = "smart_shuffle_song_recency"
 CONF_SMART_SHUFFLE_ARTIST_RECENCY = "smart_shuffle_artist_recency"
