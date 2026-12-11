@@ -70,11 +70,14 @@ from music_assistant.controllers.player_queues.config import (
     queue_config_entries,
 )
 from music_assistant.controllers.player_queues.constants import (
+    AUDIOBOOK_SKIP_BACK_RANGE,
     CACHE_CATEGORY_PLAYER_QUEUE_ITEMS,
     CACHE_CATEGORY_PLAYER_QUEUE_STATE,
+    CONF_AUDIOBOOK_SKIP_BACK,
     CONF_AUTOPLAY_ENABLED,
     CONF_CROSSFADE_ENABLED,
     CONF_PAUSE_TIMEOUT,
+    DEFAULT_AUDIOBOOK_SKIP_BACK,
     DEFAULT_AUTOPLAY_ENABLED,
     DEFAULT_CROSSFADE_ENABLED,
     DEFAULT_PAUSE_TIMEOUT,
@@ -401,6 +404,16 @@ class PlayerQueuesController(
         # the range is only enforced by the frontend, an API client can store any value
         min_timeout, max_timeout = PAUSE_TIMEOUT_RANGE
         return min(max(int(pause_timeout), min_timeout), max_timeout)
+
+    @property
+    def audiobook_skip_back(self) -> int:
+        """Return the seconds a rewind press jumps back in an audiobook."""
+        skip_back = self.mass.config.get_raw_core_config_value(
+            self.domain, CONF_AUDIOBOOK_SKIP_BACK, DEFAULT_AUDIOBOOK_SKIP_BACK
+        )
+        # the range is only enforced by the frontend, an API client can store any value
+        min_skip, max_skip = AUDIOBOOK_SKIP_BACK_RANGE
+        return min(max(int(skip_back), min_skip), max_skip)
 
     def get_queue_config_entries(
         self, playlist_options: list[ConfigValueOption] | None = None
@@ -1306,7 +1319,8 @@ class PlayerQueuesController(
         """
         Handle SKIP command for given queue.
 
-        Quick repeated presses add up into a single jump.
+        Quick repeated presses add up into a single jump. A skip back in an audiobook jumps
+        back by the configured audiobook rewind length instead of the given seconds.
 
         :param queue_id: queue_id of the queue to handle the command.
         :param seconds: number of seconds to skip in the current item, negative to skip back.
@@ -1328,6 +1342,8 @@ class PlayerQueuesController(
                 translation_owner=self.translation_owner,
                 translation_args=[current_item.name],
             )
+        if seconds < 0 and current_item.media_type == MediaType.AUDIOBOOK:
+            seconds = -self.audiobook_skip_back
         queue_data = self._queue_data[queue_id]
         if queue_data.pending_skip_item_id != current_item.queue_item_id:
             queue_data.pending_skip_seconds = 0
