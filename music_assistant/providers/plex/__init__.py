@@ -770,12 +770,15 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 item_id,
             )
 
-        fully_played = bool(getattr(plex_album, "viewCount", 0) > 0)
-        timestamp = getattr(plex_album, "lastViewedAt", None)
-        if timestamp is not None and timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=UTC)
+        plex_tracks = await self._get_sorted_tracks(plex_album)
+        # a finished book that is being listened to again holds a position on a track
+        in_progress = any((getattr(t, "viewOffset", 0) or 0) > 0 for t in plex_tracks)
+        fully_played = bool(getattr(plex_album, "viewCount", 0) > 0) and not in_progress
+        timestamp = self._latest_view_time(plex_album, plex_tracks)
 
-        resume_position_ms = await self._calc_resume_position_ms(plex_album, fully_played)
+        resume_position_ms = await self._calc_resume_position_ms(
+            plex_album, fully_played, plex_tracks
+        )
         return fully_played, resume_position_ms, timestamp
 
     async def on_playback_progress(
@@ -2338,10 +2341,21 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             markers.append((name, 0.0 if index == 0 else start_ms / 1000.0, end_ms / 1000.0))
         return markers
 
-    async def _calc_resume_position_ms(self, plex_album: PlexAlbum, fully_played: bool) -> int:
-        """Calculate resume position from per-track viewOffset values."""
-        plex_tracks = cast("list[PlexTrack]", await self._run_async(plex_album.tracks))
-        plex_tracks.sort(key=lambda t: (t.parentIndex or 0, t.trackNumber or 0))
+    async def _calc_resume_position_ms(
+        self,
+        plex_album: PlexAlbum,
+        fully_played: bool,
+        plex_tracks: list[PlexTrack] | None = None,
+    ) -> int:
+        """
+        Calculate resume position from per-track viewOffset values.
+
+        :param plex_album: The album to calculate the resume position of.
+        :param fully_played: Whether the album has been played to the end.
+        :param plex_tracks: The album's tracks in playing order, if already fetched.
+        """
+        if plex_tracks is None:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
 
         # Per-track durations and viewOffset are in milliseconds (Plex native).
         resume_position_ms = 0
@@ -2360,6 +2374,28 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             resume_position_ms = int(album_duration)
 
         return resume_position_ms
+
+    @staticmethod
+    def _latest_view_time(plex_album: PlexAlbum, plex_tracks: list[PlexTrack]) -> datetime | None:
+        """
+        Return when the album or any of its tracks was last played, in UTC.
+
+        Progress reported by other Plex apps moves the track's lastViewedAt, which the album's
+        own value can lag behind.
+
+        :param plex_album: The album to check.
+        :param plex_tracks: The album's tracks.
+        """
+        latest: datetime | None = None
+        for item in (plex_album, *plex_tracks):
+            viewed_at = getattr(item, "lastViewedAt", None)
+            if not isinstance(viewed_at, datetime):
+                continue
+            if viewed_at.tzinfo is None:
+                viewed_at = viewed_at.replace(tzinfo=UTC)
+            if latest is None or viewed_at > latest:
+                latest = viewed_at
+        return latest
 
     async def _get_sorted_tracks(self, plex_album: PlexAlbum) -> list[PlexTrack]:
         """Return the tracks of an album in playing order."""

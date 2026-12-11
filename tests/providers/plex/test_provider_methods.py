@@ -1299,6 +1299,43 @@ class TestGetResumePosition:
         assert position_ms == 30000
 
     @pytest.mark.asyncio
+    async def test_track_progress_time_beats_older_album_time(
+        self, audiobook_provider: Any
+    ) -> None:
+        """Progress reported on a track by another app dates the resume point."""
+        tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+        album_viewed_at = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
+        track_viewed_at = datetime(2024, 1, 2, 12, 0, 0)  # noqa: DTZ001 - plexapi returns naive times
+        tracks[0].lastViewedAt = track_viewed_at
+        album = _make_album(tracks, key="/library/metadata/100", last_viewed_at=album_viewed_at)
+
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        _, position_ms, timestamp = await audiobook_provider.get_resume_position(
+            "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+        )
+
+        assert position_ms == 52000
+        assert timestamp == track_viewed_at.replace(tzinfo=UTC)
+
+    @pytest.mark.asyncio
+    async def test_finished_book_listened_again_is_not_fully_played(
+        self, audiobook_provider: Any
+    ) -> None:
+        """A book played before but holding a track position resumes at that position."""
+        tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+        album = _make_album(tracks, key="/library/metadata/100", view_count=1)
+
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        fully_played, position_ms, _ = await audiobook_provider.get_resume_position(
+            "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+        )
+
+        assert fully_played is False
+        assert position_ms == 52000
+
+    @pytest.mark.asyncio
     async def test_podcast_episode_reads_own_view_offset(self, podcast_provider: Any) -> None:
         """Podcast episode reads its own track-level viewOffset for resume position."""
         episode_track = FakePlexTrack(
