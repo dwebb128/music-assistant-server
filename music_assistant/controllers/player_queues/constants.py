@@ -219,3 +219,7 @@ LOST_FLOW_RESTART_WINDOW = 600
 # A queue stops once this many of its items in a row got no audio from their source, so it does
 # not run on through its items while a music service or the network is down.
 SOURCE_FAILURE_LIMIT = 3
+
+# How long resuming a paused audiobook or episode waits for its music source's progress before
+# it resumes where the queue left it.
+SYNCED_RESUME_TIMEOUT = 5

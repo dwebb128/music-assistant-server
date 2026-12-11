@@ -86,6 +86,7 @@ from music_assistant.controllers.player_queues.constants import (
     QUEUE_SHUTDOWN_STOP_TIMEOUT,
     REFILL_DELAY,
     SKIP_END_MARGIN,
+    SYNCED_RESUME_TIMEOUT,
 )
 from music_assistant.controllers.player_queues.helpers import (
     committed_index,
@@ -1434,6 +1435,8 @@ class PlayerQueuesController(
             resume_pos = 0
         else:
             resume_pos = queue.resume_pos or self._last_played_position(queue)
+            if resume_item is not None:
+                resume_pos = await self._synced_resume_position(resume_item, resume_pos)
 
         if queue.ended and len(queue_items) > 0:
             # the queue played to its end and is parked on its last item,
@@ -2896,6 +2899,41 @@ class PlayerQueuesController(
         """Mark (or clear) whether a queue is mid-transition (no-op if it is not registered)."""
         if (queue_data := self._queue_data.get(queue_id)) is not None:
             queue_data.transitioning = value
+
+    async def _synced_resume_position(self, queue_item: QueueItem, queue_position: float) -> float:
+        """
+        Return where to resume an audiobook or episode the queue is parked on, in seconds.
+
+        The book may have been played on in another app since the queue was paused, so the
+        progress the music source reports wins when it is newer than the queue's own.
+
+        :param queue_item: The queue item to resume.
+        :param queue_position: The position the queue itself kept for the item, in seconds.
+        """
+        media_item = queue_item.media_item
+        if not isinstance(media_item, Audiobook | PodcastEpisode):
+            return queue_position
+        try:
+            async with asyncio.timeout(SYNCED_RESUME_TIMEOUT):
+                fully_played, position_ms = await self.mass.music.get_resume_position(media_item)
+        except Exception as err:  # noqa: BLE001 - a failing source must not block the resume
+            self.logger.debug(
+                "Could not refresh the resume point of %s, resuming where the queue left it: %s",
+                queue_item.name,
+                err,
+            )
+            return queue_position
+        if fully_played or not position_ms:
+            return queue_position
+        synced_position = position_ms / 1000
+        if abs(synced_position - queue_position) > 5:
+            self.logger.debug(
+                "Resuming %s at %ds from its synced progress instead of %ds",
+                queue_item.name,
+                synced_position,
+                queue_position,
+            )
+        return synced_position
 
     def _last_played_position(self, queue: PlayerQueue) -> float:
         """Return where the current item last played, kept when the player resets it."""
