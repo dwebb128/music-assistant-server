@@ -860,8 +860,9 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             return
 
         try:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
             target_track, target_offset_ms = await self._find_track_for_position(
-                plex_album, position
+                plex_album, position, plex_tracks
             )
             if target_track is None:
                 return
@@ -882,6 +883,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 target_offset_ms,
                 state,
             )
+            if media_type == MediaType.AUDIOBOOK:
+                await self._clear_later_track_progress(plex_tracks, target_track)
         except Exception:
             self.logger.warning(
                 "Failed to sync %s %s progress to Plex",
@@ -2358,12 +2361,24 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
 
         return resume_position_ms
 
-    async def _find_track_for_position(
-        self, plex_album: PlexAlbum, position: int
-    ) -> tuple[PlexTrack | None, int]:
-        """Find the track and offset (ms) corresponding to the given position (s)."""
+    async def _get_sorted_tracks(self, plex_album: PlexAlbum) -> list[PlexTrack]:
+        """Return the tracks of an album in playing order."""
         plex_tracks = cast("list[PlexTrack]", await self._run_async(plex_album.tracks))
         plex_tracks.sort(key=lambda t: (t.parentIndex or 0, t.trackNumber or 0))
+        return plex_tracks
+
+    async def _find_track_for_position(
+        self, plex_album: PlexAlbum, position: int, plex_tracks: list[PlexTrack] | None = None
+    ) -> tuple[PlexTrack | None, int]:
+        """
+        Find the track and offset (ms) corresponding to the given position (s).
+
+        :param plex_album: The album the position is in.
+        :param position: Position in seconds from the start of the album.
+        :param plex_tracks: The album's tracks in playing order, if already fetched.
+        """
+        if plex_tracks is None:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
 
         position_ms = position * 1000
         cumulative_ms = 0
@@ -2380,6 +2395,30 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             return last_track, last_duration
 
         return None, 0
+
+    async def _clear_later_track_progress(
+        self, plex_tracks: list[PlexTrack], current_track: PlexTrack
+    ) -> None:
+        """
+        Clear the saved position of every track after the one now playing in an audiobook.
+
+        The resume position is read from the last track holding a position, so a position
+        left on a later track (after skipping back) would otherwise win on the next resume.
+
+        :param plex_tracks: The album's tracks in playing order.
+        :param current_track: The track the listener is in now.
+        """
+        later = False
+        for plex_track in plex_tracks:
+            if plex_track is current_track:
+                later = True
+                continue
+            if not later or not (getattr(plex_track, "viewOffset", 0) or 0):
+                continue
+            # unscrobbling a track also clears its saved position in Plex
+            await self._run_async(plex_track.markUnplayed)
+            plex_track.viewOffset = 0
+            self.logger.debug("Cleared stale Plex progress of later track %s", plex_track.title)
 
     async def _get_audiobook_stream_details(self, item_id: str) -> StreamDetails:
         """Build multi-part StreamDetails for an audiobook (one part per Plex track)."""
