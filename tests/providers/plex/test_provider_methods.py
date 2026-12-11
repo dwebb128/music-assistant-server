@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from typing import Any
 from unittest import mock
@@ -1316,7 +1317,31 @@ class TestGetResumePosition:
         )
 
         assert position_ms == 52000
-        assert timestamp == track_viewed_at.replace(tzinfo=UTC)
+        assert timestamp == track_viewed_at.astimezone(UTC)
+
+    @pytest.mark.asyncio
+    async def test_naive_plex_time_is_read_as_local_time(
+        self, audiobook_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A naive time from plexapi is local time, so it converts to UTC with the zone offset."""
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            # plexapi turns Plex's epoch seconds into naive local time like this
+            viewed_at = datetime.fromtimestamp(1797025873)  # noqa: DTZ006
+            tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+            tracks[0].lastViewedAt = viewed_at
+            album = _make_album(tracks, key="/library/metadata/100")
+            audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+            _, _, timestamp = await audiobook_provider.get_resume_position(
+                "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+            )
+        finally:
+            monkeypatch.delenv("TZ")
+            time.tzset()
+
+        assert timestamp == datetime.fromtimestamp(1797025873, tz=UTC)
 
     @pytest.mark.asyncio
     async def test_finished_book_listened_again_is_not_fully_played(

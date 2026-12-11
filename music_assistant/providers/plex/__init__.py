@@ -747,8 +747,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             # lastViewedAt may be on the parent album; fall back to the track.
             fully_played = bool(getattr(plex_track, "viewCount", 0) > 0)
             timestamp = getattr(plex_track, "lastViewedAt", None)
-            if timestamp is not None and timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=UTC)
+            if timestamp is not None:
+                timestamp = _plex_time_to_utc(timestamp)
             resume_position_ms = getattr(plex_track, "viewOffset", 0) or 0
             return fully_played, resume_position_ms, timestamp
         else:
@@ -2391,8 +2391,7 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             viewed_at = getattr(item, "lastViewedAt", None)
             if not isinstance(viewed_at, datetime):
                 continue
-            if viewed_at.tzinfo is None:
-                viewed_at = viewed_at.replace(tzinfo=UTC)
+            viewed_at = _plex_time_to_utc(viewed_at)
             if latest is None or viewed_at > latest:
                 latest = viewed_at
         return latest
@@ -2803,3 +2802,14 @@ def _get_plex_loudness(audio_stream: PlexAudioStream) -> tuple[float, float | No
             if not isfinite(album_loudness) or album_loudness <= LOUDNESS_MEASUREMENT_MIN_LUFS:
                 album_loudness = None
     return round(loudness, 2), round(album_loudness, 2) if album_loudness is not None else None
+
+
+def _plex_time_to_utc(value: datetime) -> datetime:
+    """
+    Return a time read from Plex as an aware UTC datetime.
+
+    :param value: A datetime from plexapi, which gives naive local time unless told otherwise.
+    """
+    # plexapi builds these with datetime.fromtimestamp, so a naive value is in the server's local
+    # time zone, not UTC; astimezone() reads a naive value as local time
+    return value.astimezone(UTC)
