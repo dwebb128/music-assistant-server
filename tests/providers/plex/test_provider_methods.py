@@ -1607,3 +1607,43 @@ async def test_resolve_image_refuses_other_paths(music_provider: Any, path: str)
     """Any other path resolves to no image and is never signed."""
     assert await music_provider.resolve_image(path) is None
     music_provider._plex_server.url.assert_not_called()
+
+
+class TestOnPlayedEndOfBook:
+    """Tests that a progress report at the very end of an unfinished audiobook is not synced."""
+
+    @pytest.mark.asyncio
+    async def test_position_at_the_end_is_not_written(self, audiobook_provider: Any) -> None:
+        """A book that is not finished keeps its Plex position when MA reports its end."""
+        tracks = _make_tracks({"duration": 103238100, "view_offset": 66000000})
+        tracks[0].updateTimeline = MagicMock()
+        album = _make_album(tracks, key="/library/metadata/100")
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=103238,
+            media_item=MagicMock(),
+        )
+
+        tracks[0].updateTimeline.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_position_before_the_end_is_written(self, audiobook_provider: Any) -> None:
+        """A position inside the book is still synced."""
+        tracks = _make_tracks({"duration": 103238100, "view_offset": 0})
+        tracks[0].updateTimeline = MagicMock()
+        album = _make_album(tracks, key="/library/metadata/100")
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=66000,
+            media_item=MagicMock(),
+        )
+
+        tracks[0].updateTimeline.assert_called_once()

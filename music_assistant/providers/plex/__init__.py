@@ -176,6 +176,8 @@ UNKNOWN_NAME = "[Unknown]"
 PODCAST_PREFIX = "podcast:"
 PODCAST_EPISODE_PREFIX = "podcast_episode:"
 AUDIOBOOK_PREFIX = "audiobook:"
+# a progress report this close to the end of an audiobook that is not finished is miscounted
+END_OF_BOOK_MARGIN_MS = 1000
 CHAPTER_PREFIX = "Chapter"
 EPISODE_PREFIX = "Episode"
 PLEX_LOUDNESS_REFERENCE_LUFS = -18.0
@@ -864,6 +866,17 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
 
         try:
             plex_tracks = await self._get_sorted_tracks(plex_album)
+            total_duration_ms = sum(getattr(t, "duration", 0) or 0 for t in plex_tracks)
+            if total_duration_ms and position * 1000 >= total_duration_ms - END_OF_BOOK_MARGIN_MS:
+                # a book that is not finished can not be at its very end: a position there
+                # was miscounted, and writing it would replace the listener's real place
+                self.logger.debug(
+                    "Not syncing %s %s progress to Plex: %ds is at its end but it is not finished",
+                    media_type.value,
+                    prov_item_id,
+                    position,
+                )
+                return
             target_track, target_offset_ms = await self._find_track_for_position(
                 plex_album, position, plex_tracks
             )
