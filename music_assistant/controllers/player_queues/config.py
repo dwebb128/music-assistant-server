@@ -41,6 +41,8 @@ from music_assistant.controllers.player_queues.autoplay import (
     AutoplayMode,
 )
 from music_assistant.controllers.player_queues.constants import (
+    AUDIOBOOK_SKIP_BACK_RANGE,
+    CONF_AUDIOBOOK_SKIP_BACK,
     CONF_AUTOPLAY_ENABLED,
     CONF_AUTOPLAY_MODE,
     CONF_AUTOPLAY_PLAYLIST,
@@ -67,6 +69,7 @@ from music_assistant.controllers.player_queues.constants import (
     CONF_SMART_SHUFFLE_DUPLICATE_GAP,
     CONF_SMART_SHUFFLE_ENABLED,
     CONF_SMART_SHUFFLE_SONG_RECENCY,
+    DEFAULT_AUDIOBOOK_SKIP_BACK,
     DEFAULT_AUTOPLAY_ENABLED,
     DEFAULT_CROSSFADE_ENABLED,
     DEFAULT_PAUSE_TIMEOUT,
@@ -124,6 +127,7 @@ def core_config_entries(mass: MusicAssistant) -> tuple[ConfigEntry, ...]:
         *_crossfade_entries(mass, per_queue=False),
         _volume_normalization_entry(per_queue=False),
         _pause_timeout_entry(),
+        _audiobook_skip_back_entry(),
     )
 
 
@@ -466,4 +470,15 @@ def _pause_timeout_entry() -> ConfigEntry:
         default_value=DEFAULT_PAUSE_TIMEOUT,
         category=CATEGORY_PLAYBACK,
         advanced=True,
+    )
+
+
+def _audiobook_skip_back_entry() -> ConfigEntry:
+    """Global-only: the seconds a rewind press jumps back in an audiobook."""
+    return ConfigEntry(
+        key=CONF_AUDIOBOOK_SKIP_BACK,
+        type=ConfigEntryType.INTEGER,
+        range=AUDIOBOOK_SKIP_BACK_RANGE,
+        default_value=DEFAULT_AUDIOBOOK_SKIP_BACK,
+        category=CATEGORY_PLAYBACK,
     )

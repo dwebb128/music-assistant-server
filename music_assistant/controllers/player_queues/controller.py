@@ -70,11 +70,14 @@ from music_assistant.controllers.player_queues.config import (
     queue_config_entries,
 )
 from music_assistant.controllers.player_queues.constants import (
+    AUDIOBOOK_SKIP_BACK_RANGE,
     CACHE_CATEGORY_PLAYER_QUEUE_ITEMS,
     CACHE_CATEGORY_PLAYER_QUEUE_STATE,
+    CONF_AUDIOBOOK_SKIP_BACK,
     CONF_AUTOPLAY_ENABLED,
     CONF_CROSSFADE_ENABLED,
     CONF_PAUSE_TIMEOUT,
+    DEFAULT_AUDIOBOOK_SKIP_BACK,
     DEFAULT_AUTOPLAY_ENABLED,
     DEFAULT_CROSSFADE_ENABLED,
     DEFAULT_PAUSE_TIMEOUT,
@@ -86,6 +89,7 @@ from music_assistant.controllers.player_queues.constants import (
     QUEUE_SHUTDOWN_STOP_TIMEOUT,
     REFILL_DELAY,
     SKIP_END_MARGIN,
+    SYNCED_RESUME_TIMEOUT,
 )
 from music_assistant.controllers.player_queues.helpers import (
     committed_index,
@@ -400,6 +404,16 @@ class PlayerQueuesController(
         # the range is only enforced by the frontend, an API client can store any value
         min_timeout, max_timeout = PAUSE_TIMEOUT_RANGE
         return min(max(int(pause_timeout), min_timeout), max_timeout)
+
+    @property
+    def audiobook_skip_back(self) -> int:
+        """Return the seconds a rewind press jumps back in an audiobook."""
+        skip_back = self.mass.config.get_raw_core_config_value(
+            self.domain, CONF_AUDIOBOOK_SKIP_BACK, DEFAULT_AUDIOBOOK_SKIP_BACK
+        )
+        # the range is only enforced by the frontend, an API client can store any value
+        min_skip, max_skip = AUDIOBOOK_SKIP_BACK_RANGE
+        return min(max(int(skip_back), min_skip), max_skip)
 
     def get_queue_config_entries(
         self, playlist_options: list[ConfigValueOption] | None = None
@@ -1305,7 +1319,8 @@ class PlayerQueuesController(
         """
         Handle SKIP command for given queue.
 
-        Quick repeated presses add up into a single jump.
+        Quick repeated presses add up into a single jump. A skip back in an audiobook jumps
+        back by the configured audiobook rewind length instead of the given seconds.
 
         :param queue_id: queue_id of the queue to handle the command.
         :param seconds: number of seconds to skip in the current item, negative to skip back.
@@ -1327,6 +1342,8 @@ class PlayerQueuesController(
                 translation_owner=self.translation_owner,
                 translation_args=[current_item.name],
             )
+        if seconds < 0 and current_item.media_type == MediaType.AUDIOBOOK:
+            seconds = -self.audiobook_skip_back
         queue_data = self._queue_data[queue_id]
         if queue_data.pending_skip_item_id != current_item.queue_item_id:
             queue_data.pending_skip_seconds = 0
@@ -1434,6 +1451,8 @@ class PlayerQueuesController(
             resume_pos = 0
         else:
             resume_pos = queue.resume_pos or self._last_played_position(queue)
+            if resume_item is not None:
+                resume_pos = await self._synced_resume_position(resume_item, resume_pos)
 
         if queue.ended and len(queue_items) > 0:
             # the queue played to its end and is parked on its last item,
@@ -2896,6 +2915,41 @@ class PlayerQueuesController(
         """Mark (or clear) whether a queue is mid-transition (no-op if it is not registered)."""
         if (queue_data := self._queue_data.get(queue_id)) is not None:
             queue_data.transitioning = value
+
+    async def _synced_resume_position(self, queue_item: QueueItem, queue_position: float) -> float:
+        """
+        Return where to resume an audiobook or episode the queue is parked on, in seconds.
+
+        The book may have been played on in another app since the queue was paused, so the
+        progress the music source reports wins when it is newer than the queue's own.
+
+        :param queue_item: The queue item to resume.
+        :param queue_position: The position the queue itself kept for the item, in seconds.
+        """
+        media_item = queue_item.media_item
+        if not isinstance(media_item, Audiobook | PodcastEpisode):
+            return queue_position
+        try:
+            async with asyncio.timeout(SYNCED_RESUME_TIMEOUT):
+                fully_played, position_ms = await self.mass.music.get_resume_position(media_item)
+        except Exception as err:  # noqa: BLE001 - a failing source must not block the resume
+            self.logger.debug(
+                "Could not refresh the resume point of %s, resuming where the queue left it: %s",
+                queue_item.name,
+                err,
+            )
+            return queue_position
+        if fully_played or not position_ms:
+            return queue_position
+        synced_position = position_ms / 1000
+        if abs(synced_position - queue_position) > 5:
+            self.logger.debug(
+                "Resuming %s at %ds from its synced progress instead of %ds",
+                queue_item.name,
+                synced_position,
+                queue_position,
+            )
+        return synced_position
 
     def _last_played_position(self, queue: PlayerQueue) -> float:
         """Return where the current item last played, kept when the player resets it."""

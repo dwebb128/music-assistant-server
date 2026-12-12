@@ -71,6 +71,10 @@ from music_assistant.models.music_provider import MusicProvider
 from music_assistant.models.player import Player
 from music_assistant.models.plugin import PluginProvider
 
+# seconds a position may run past the length of an audiobook or episode and still count as its
+# end; one further past it is a miscounted position, which must not mark the item finished
+BOOK_END_OVERSHOOT = 30
+
 if TYPE_CHECKING:
     from music_assistant_models.media_items import PlayableMediaItemType
     from music_assistant_models.player_queue import PlayerQueue, PlayLogEntry
@@ -1196,7 +1200,41 @@ class PlaybackTrackerMixin(_PlayerQueuesBase):
             fully_played = percentage_played >= 90
         else:
             fully_played = seconds_played >= duration - 10
+        if fully_played and item_to_report.media_type in (
+            MediaType.AUDIOBOOK,
+            MediaType.PODCAST_EPISODE,
+        ):
+            fully_played = self._reached_end_of_book(item_to_report, seconds_played)
         return duration, record_play, fully_played, percentage_played
+
+    @staticmethod
+    def _reached_end_of_book(item: QueueItem, seconds_played: int) -> bool:
+        """
+        Return whether an audiobook or episode played into its last minute.
+
+        Marking one as finished drops its resume point at its music source too, so this
+        only holds for a position within the item's known length, after a playback without
+        a stream error.
+
+        :param item: The queue item of the audiobook or episode.
+        :param seconds_played: The position the item played to, in seconds.
+        """
+        if item.streamdetails and item.streamdetails.stream_error:
+            return False
+        known_durations = [
+            float(value)
+            for value in (
+                item.streamdetails.duration if item.streamdetails else None,
+                item.duration,
+                getattr(item.media_item, "duration", None),
+            )
+            if value
+        ]
+        if not known_durations:
+            return False
+        # the longest known length, so a length of one part or one stream can not end the book
+        duration = max(known_durations)
+        return duration - 60 <= seconds_played <= duration + BOOK_END_OVERSHOOT
 
     def _record_play(
         self,
