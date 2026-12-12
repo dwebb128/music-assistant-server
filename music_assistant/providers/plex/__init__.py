@@ -747,8 +747,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             # lastViewedAt may be on the parent album; fall back to the track.
             fully_played = bool(getattr(plex_track, "viewCount", 0) > 0)
             timestamp = getattr(plex_track, "lastViewedAt", None)
-            if timestamp is not None and timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=UTC)
+            if timestamp is not None:
+                timestamp = _plex_time_to_utc(timestamp)
             resume_position_ms = getattr(plex_track, "viewOffset", 0) or 0
             return fully_played, resume_position_ms, timestamp
         else:
@@ -770,12 +770,15 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 item_id,
             )
 
-        fully_played = bool(getattr(plex_album, "viewCount", 0) > 0)
-        timestamp = getattr(plex_album, "lastViewedAt", None)
-        if timestamp is not None and timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=UTC)
+        plex_tracks = await self._get_sorted_tracks(plex_album)
+        # a finished book that is being listened to again holds a position on a track
+        in_progress = any((getattr(t, "viewOffset", 0) or 0) > 0 for t in plex_tracks)
+        fully_played = bool(getattr(plex_album, "viewCount", 0) > 0) and not in_progress
+        timestamp = self._latest_view_time(plex_album, plex_tracks)
 
-        resume_position_ms = await self._calc_resume_position_ms(plex_album, fully_played)
+        resume_position_ms = await self._calc_resume_position_ms(
+            plex_album, fully_played, plex_tracks
+        )
         return fully_played, resume_position_ms, timestamp
 
     async def on_playback_progress(
@@ -860,8 +863,9 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             return
 
         try:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
             target_track, target_offset_ms = await self._find_track_for_position(
-                plex_album, position
+                plex_album, position, plex_tracks
             )
             if target_track is None:
                 return
@@ -882,6 +886,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
                 target_offset_ms,
                 state,
             )
+            if media_type == MediaType.AUDIOBOOK:
+                await self._clear_later_track_progress(plex_tracks, target_track)
         except Exception:
             self.logger.warning(
                 "Failed to sync %s %s progress to Plex",
@@ -2335,10 +2341,21 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             markers.append((name, 0.0 if index == 0 else start_ms / 1000.0, end_ms / 1000.0))
         return markers
 
-    async def _calc_resume_position_ms(self, plex_album: PlexAlbum, fully_played: bool) -> int:
-        """Calculate resume position from per-track viewOffset values."""
-        plex_tracks = cast("list[PlexTrack]", await self._run_async(plex_album.tracks))
-        plex_tracks.sort(key=lambda t: (t.parentIndex or 0, t.trackNumber or 0))
+    async def _calc_resume_position_ms(
+        self,
+        plex_album: PlexAlbum,
+        fully_played: bool,
+        plex_tracks: list[PlexTrack] | None = None,
+    ) -> int:
+        """
+        Calculate resume position from per-track viewOffset values.
+
+        :param plex_album: The album to calculate the resume position of.
+        :param fully_played: Whether the album has been played to the end.
+        :param plex_tracks: The album's tracks in playing order, if already fetched.
+        """
+        if plex_tracks is None:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
 
         # Per-track durations and viewOffset are in milliseconds (Plex native).
         resume_position_ms = 0
@@ -2358,12 +2375,45 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
 
         return resume_position_ms
 
-    async def _find_track_for_position(
-        self, plex_album: PlexAlbum, position: int
-    ) -> tuple[PlexTrack | None, int]:
-        """Find the track and offset (ms) corresponding to the given position (s)."""
+    @staticmethod
+    def _latest_view_time(plex_album: PlexAlbum, plex_tracks: list[PlexTrack]) -> datetime | None:
+        """
+        Return when the album or any of its tracks was last played, in UTC.
+
+        Progress reported by other Plex apps moves the track's lastViewedAt, which the album's
+        own value can lag behind.
+
+        :param plex_album: The album to check.
+        :param plex_tracks: The album's tracks.
+        """
+        latest: datetime | None = None
+        for item in (plex_album, *plex_tracks):
+            viewed_at = getattr(item, "lastViewedAt", None)
+            if not isinstance(viewed_at, datetime):
+                continue
+            viewed_at = _plex_time_to_utc(viewed_at)
+            if latest is None or viewed_at > latest:
+                latest = viewed_at
+        return latest
+
+    async def _get_sorted_tracks(self, plex_album: PlexAlbum) -> list[PlexTrack]:
+        """Return the tracks of an album in playing order."""
         plex_tracks = cast("list[PlexTrack]", await self._run_async(plex_album.tracks))
         plex_tracks.sort(key=lambda t: (t.parentIndex or 0, t.trackNumber or 0))
+        return plex_tracks
+
+    async def _find_track_for_position(
+        self, plex_album: PlexAlbum, position: int, plex_tracks: list[PlexTrack] | None = None
+    ) -> tuple[PlexTrack | None, int]:
+        """
+        Find the track and offset (ms) corresponding to the given position (s).
+
+        :param plex_album: The album the position is in.
+        :param position: Position in seconds from the start of the album.
+        :param plex_tracks: The album's tracks in playing order, if already fetched.
+        """
+        if plex_tracks is None:
+            plex_tracks = await self._get_sorted_tracks(plex_album)
 
         position_ms = position * 1000
         cumulative_ms = 0
@@ -2380,6 +2430,30 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             return last_track, last_duration
 
         return None, 0
+
+    async def _clear_later_track_progress(
+        self, plex_tracks: list[PlexTrack], current_track: PlexTrack
+    ) -> None:
+        """
+        Clear the saved position of every track after the one now playing in an audiobook.
+
+        The resume position is read from the last track holding a position, so a position
+        left on a later track (after skipping back) would otherwise win on the next resume.
+
+        :param plex_tracks: The album's tracks in playing order.
+        :param current_track: The track the listener is in now.
+        """
+        later = False
+        for plex_track in plex_tracks:
+            if plex_track is current_track:
+                later = True
+                continue
+            if not later or not (getattr(plex_track, "viewOffset", 0) or 0):
+                continue
+            # unscrobbling a track also clears its saved position in Plex
+            await self._run_async(plex_track.markUnplayed)
+            plex_track.viewOffset = 0
+            self.logger.debug("Cleared stale Plex progress of later track %s", plex_track.title)
 
     async def _get_audiobook_stream_details(self, item_id: str) -> StreamDetails:
         """Build multi-part StreamDetails for an audiobook (one part per Plex track)."""
@@ -2728,3 +2802,14 @@ def _get_plex_loudness(audio_stream: PlexAudioStream) -> tuple[float, float | No
             if not isfinite(album_loudness) or album_loudness <= LOUDNESS_MEASUREMENT_MIN_LUFS:
                 album_loudness = None
     return round(loudness, 2), round(album_loudness, 2) if album_loudness is not None else None
+
+
+def _plex_time_to_utc(value: datetime) -> datetime:
+    """
+    Return a time read from Plex as an aware UTC datetime.
+
+    :param value: A datetime from plexapi, which gives naive local time unless told otherwise.
+    """
+    # plexapi builds these with datetime.fromtimestamp, so a naive value is in the server's local
+    # time zone, not UTC; astimezone() reads a naive value as local time
+    return value.astimezone(UTC)

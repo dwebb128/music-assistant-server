@@ -125,6 +125,10 @@
       "label": "Stop a paused player after (seconds)",
       "description": "How long a player may stay paused before Music Assistant stops it to free the audio it holds. Once stopped, the player shows as idle, and pressing play still continues where you paused. Not every player can stay paused for long."
     },
+    "audiobook_skip_back": {
+      "label": "Audiobook rewind length (seconds)",
+      "description": "How far one press of the rewind button jumps back while an audiobook plays. Quick repeated presses add up."
+    },
     "default_enqueue_select_artist": {
       "label": "Tracks to play for an artist",
       "options": {

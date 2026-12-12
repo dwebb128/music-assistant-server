@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from typing import Any
 from unittest import mock
@@ -129,6 +130,9 @@ class FakePlexTrack:
         return None
 
     def updateTimeline(self, offset_ms: int, *, state: str, duration: int | None = None) -> None:  # noqa: N802, D102
+        pass
+
+    def markUnplayed(self) -> None:  # noqa: N802, D102
         pass
 
 
@@ -1181,6 +1185,81 @@ class TestOnPlayed:
             for call_info in call_log
         )
 
+    @pytest.mark.asyncio
+    async def test_skip_back_clears_later_track_progress(self, audiobook_provider: Any) -> None:
+        """Later tracks holding a position are unscrobbled, earlier ones are left alone."""
+        first = FakePlexTrack(key="/1", duration=10000, track_number=1, view_offset=9000)
+        second = FakePlexTrack(key="/2", duration=10000, track_number=2)
+        third = FakePlexTrack(key="/3", duration=10000, track_number=3, view_offset=5000)
+        fourth = FakePlexTrack(key="/4", duration=10000, track_number=4)
+        album = _make_album([first, second, third, fourth], key="/library/metadata/100")
+        call_log = self._setup_call_log(audiobook_provider, album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=15,
+            media_item=MagicMock(),
+        )
+
+        unplayed = [
+            call_info[0]
+            for call_info in call_log
+            if getattr(call_info[0], "__name__", None) == "markUnplayed"
+        ]
+        assert unplayed == [third.markUnplayed]
+        assert third.viewOffset == 0
+        assert first.viewOffset == 9000
+        # the resume position now comes from the track just written, not the stale later one
+        second.viewOffset = 5000
+        assert await audiobook_provider._calc_resume_position_ms(album, False) == 15000
+
+    @pytest.mark.asyncio
+    async def test_no_stale_progress_writes_nothing_extra(self, audiobook_provider: Any) -> None:
+        """Without a position on a later track, only the timeline is updated."""
+        tracks = [
+            FakePlexTrack(key="/1", duration=10000, track_number=1),
+            FakePlexTrack(key="/2", duration=10000, track_number=2),
+        ]
+        album = _make_album(tracks, key="/library/metadata/100")
+        call_log = self._setup_call_log(audiobook_provider, album)
+
+        await audiobook_provider.on_played(
+            MediaType.AUDIOBOOK,
+            "audiobook:/library/metadata/100",
+            fully_played=False,
+            position=5,
+            media_item=MagicMock(),
+        )
+
+        assert not any(
+            getattr(call_info[0], "__name__", None) == "markUnplayed" for call_info in call_log
+        )
+
+    @pytest.mark.asyncio
+    async def test_podcast_episode_keeps_other_episodes_progress(
+        self, podcast_provider: Any
+    ) -> None:
+        """Podcast episodes are separate items, so other episodes keep their positions."""
+        first = FakePlexTrack(key="/1", duration=10000, track_number=1)
+        second = FakePlexTrack(key="/2", duration=10000, track_number=2, view_offset=5000)
+        album = _make_album([first, second], key="/library/metadata/100")
+        call_log = self._setup_call_log(podcast_provider, album)
+
+        await podcast_provider.on_played(
+            MediaType.PODCAST,
+            "podcast:/library/metadata/100",
+            fully_played=False,
+            position=5,
+            media_item=MagicMock(),
+        )
+
+        assert not any(
+            getattr(call_info[0], "__name__", None) == "markUnplayed" for call_info in call_log
+        )
+        assert second.viewOffset == 5000
+
 
 class TestGetResumePosition:
     """Tests for get_resume_position."""
@@ -1219,6 +1298,67 @@ class TestGetResumePosition:
 
         assert fully_played is True
         assert position_ms == 30000
+
+    @pytest.mark.asyncio
+    async def test_track_progress_time_beats_older_album_time(
+        self, audiobook_provider: Any
+    ) -> None:
+        """Progress reported on a track by another app dates the resume point."""
+        tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+        album_viewed_at = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
+        track_viewed_at = datetime(2024, 1, 2, 12, 0, 0)  # noqa: DTZ001 - plexapi returns naive times
+        tracks[0].lastViewedAt = track_viewed_at
+        album = _make_album(tracks, key="/library/metadata/100", last_viewed_at=album_viewed_at)
+
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        _, position_ms, timestamp = await audiobook_provider.get_resume_position(
+            "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+        )
+
+        assert position_ms == 52000
+        assert timestamp == track_viewed_at.astimezone(UTC)
+
+    @pytest.mark.asyncio
+    async def test_naive_plex_time_is_read_as_local_time(
+        self, audiobook_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A naive time from plexapi is local time, so it converts to UTC with the zone offset."""
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            # plexapi turns Plex's epoch seconds into naive local time like this
+            viewed_at = datetime.fromtimestamp(1797025873)  # noqa: DTZ006
+            tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+            tracks[0].lastViewedAt = viewed_at
+            album = _make_album(tracks, key="/library/metadata/100")
+            audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+            _, _, timestamp = await audiobook_provider.get_resume_position(
+                "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+            )
+        finally:
+            monkeypatch.delenv("TZ")
+            time.tzset()
+
+        assert timestamp == datetime.fromtimestamp(1797025873, tz=UTC)
+
+    @pytest.mark.asyncio
+    async def test_finished_book_listened_again_is_not_fully_played(
+        self, audiobook_provider: Any
+    ) -> None:
+        """A book played before but holding a track position resumes at that position."""
+        tracks = _make_tracks({"duration": 100000, "view_offset": 52000})
+        album = _make_album(tracks, key="/library/metadata/100", view_count=1)
+
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        fully_played, position_ms, _ = await audiobook_provider.get_resume_position(
+            "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+        )
+
+        assert fully_played is False
+        assert position_ms == 52000
 
     @pytest.mark.asyncio
     async def test_podcast_episode_reads_own_view_offset(self, podcast_provider: Any) -> None:
