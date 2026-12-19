@@ -193,3 +193,16 @@ def test_a_new_playback_of_the_track_drops_the_position_played_before() -> None:
 
     assert queue_data.prev_state is not None
     assert queue_data.prev_state["last_playing_elapsed_time"] == 30
+
+
+async def test_a_seek_in_an_audiobook_starts_a_new_playback() -> None:
+    """An audiobook is sought by a new playback at the target, as a chapter jump is."""
+    ctrl, queue, protocol = _controller()
+    assert queue.current_item is not None
+    assert queue.current_item.streamdetails is not None
+    queue.current_item.streamdetails.media_type = MediaType.AUDIOBOOK
+
+    await ctrl.seek(QUEUE_ID, 150)
+
+    protocol.seek.assert_not_awaited()
+    ctrl._play_index.assert_awaited_once()  # type: ignore[attr-defined]

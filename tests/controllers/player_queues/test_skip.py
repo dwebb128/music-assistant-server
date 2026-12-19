@@ -7,7 +7,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from music_assistant_models.enums import PlaybackState
+from music_assistant_models.enums import MediaType, PlaybackState
 from music_assistant_models.errors import InvalidCommand
 from music_assistant_models.player_queue import PlayerQueue
 from music_assistant_models.queue_item import QueueItem
@@ -36,6 +36,8 @@ def _controller(
     playback_speed: float = 1.0,
     duration: int | None = DURATION,
     real_lock: bool = False,
+    media_type: MediaType | None = None,
+    audiobook_skip_back: int | None = None,
 ) -> tuple[PlayerQueuesController, PlayerQueue, AsyncMock]:
     """Build a bare controller playing a single audiobook-sized item, with seek stubbed out."""
     ctrl = PlayerQueuesController.__new__(PlayerQueuesController)
@@ -43,6 +45,8 @@ def _controller(
     item = QueueItem(
         queue_id=QUEUE_ID, queue_item_id="item1", name="chapter one", duration=duration
     )
+    if media_type is not None:
+        item.media_item = Mock(media_type=media_type)
     queue.current_index = 0
     queue.current_item = item
     queue.state = state
@@ -52,7 +56,12 @@ def _controller(
     queue_data = PlayerQueueData(queue=queue)
     queue_data.items = [item]
     ctrl._queue_data = {QUEUE_ID: queue_data}
-    ctrl.mass = MagicMock()
+    mass = MagicMock()
+    # a stored rewind length stands in for every config value, else each falls back to default
+    mass.config.get_raw_core_config_value.side_effect = lambda _domain, _key, default: (
+        default if audiobook_skip_back is None else audiobook_skip_back
+    )
+    ctrl.mass = mass
     ctrl.mass.players.get_player.return_value.offline_by_power_control = False
     # a MagicMock satisfies `async with` but serializes nothing, so the tests that care about
     # overlapping presses ask for the real lock instead
@@ -309,3 +318,40 @@ async def test_overlapping_presses_stay_serialized(
     await asyncio.gather(first, second)
 
     assert len(seeks) == 2
+
+
+async def test_skip_back_in_an_audiobook_uses_the_configured_length() -> None:
+    """A rewind press in an audiobook jumps back by the configured length, not the asked one."""
+    ctrl, _queue, seek = _controller(
+        elapsed_time=500.0, anchor_age=0.0, media_type=MediaType.AUDIOBOOK, audiobook_skip_back=60
+    )
+
+    await ctrl.skip(QUEUE_ID, -10)
+
+    assert _seeked_position(seek) == 440
+
+
+async def test_skip_back_in_an_audiobook_keeps_the_default_length() -> None:
+    """Without a configured length a rewind press in an audiobook jumps back ten seconds."""
+    ctrl, _queue, seek = _controller(
+        elapsed_time=500.0, anchor_age=0.0, media_type=MediaType.AUDIOBOOK
+    )
+
+    await ctrl.skip(QUEUE_ID, -30)
+
+    assert _seeked_position(seek) == 490
+
+
+async def test_audiobook_rewind_length_leaves_forward_skips_and_tracks_alone() -> None:
+    """Only a skip back in an audiobook follows the configured rewind length."""
+    ctrl, _queue, seek = _controller(
+        elapsed_time=500.0, anchor_age=0.0, media_type=MediaType.AUDIOBOOK, audiobook_skip_back=60
+    )
+    await ctrl.skip(QUEUE_ID, 30)
+    assert _seeked_position(seek) == 530
+
+    ctrl, _queue, seek = _controller(
+        elapsed_time=500.0, anchor_age=0.0, media_type=MediaType.TRACK, audiobook_skip_back=60
+    )
+    await ctrl.skip(QUEUE_ID, -10)
+    assert _seeked_position(seek) == 490
