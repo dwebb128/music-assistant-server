@@ -3019,6 +3019,9 @@ class PlayerQueuesController(
             or current_item.streamdetails is None
             # the file of an item starts where its playback started
             or position < int(current_item.streamdetails.seek_position)
+            # a seek in the file of an audiobook restarts its source at the target, and a
+            # remote source can take longer to deliver than the player waits for the file
+            or current_item.media_type == MediaType.AUDIOBOOK
             or self._queue_data[queue_id].transitioning
             or self._parse_player_current_item_id(queue_id, queue_player)
             != current_item.queue_item_id
