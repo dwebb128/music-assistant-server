@@ -1323,6 +1323,27 @@ class TestGetResumePosition:
         assert timestamp == viewed_at
 
     @pytest.mark.asyncio
+    async def test_audiobook_timestamp_follows_newest_track(self, audiobook_provider: Any) -> None:
+        """A track listened to after the album's own lastViewedAt sets the timestamp."""
+        tracks = _make_tracks(
+            {"duration": 10000, "view_offset": 0},
+            {"duration": 20000, "view_offset": 15000},
+        )
+        album_viewed_at = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
+        track_viewed_at = datetime(2024, 1, 2, 8, 30, 0, tzinfo=UTC)
+        tracks[1].lastViewedAt = track_viewed_at
+        album = _make_album(tracks, key="/library/metadata/100", last_viewed_at=album_viewed_at)
+
+        audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+        _, position_ms, timestamp = await audiobook_provider.get_resume_position(
+            "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+        )
+
+        assert position_ms == 10000 + 15000
+        assert timestamp == track_viewed_at
+
+    @pytest.mark.asyncio
     async def test_fully_played_audiobook(self, audiobook_provider: Any) -> None:
         """When fully played, returns album duration as resume position."""
         tracks = _make_tracks({"duration": 30000, "view_offset": 0})
