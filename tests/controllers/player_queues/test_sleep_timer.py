@@ -63,6 +63,8 @@ def _controller(
     """Build a bare controller whose queue "q1" plays the first of two books at 40 seconds."""
     ctrl = bare_queue_controller()
     mass = MagicMock()
+    # no other app set a resume point
+    mass.music.get_resume_position = AsyncMock(return_value=(False, 0))
     mass.players.get_player.return_value.extra_data = {}
     mass.players.get_player.return_value.offline_by_power_control = False
     ctrl.mass = mass

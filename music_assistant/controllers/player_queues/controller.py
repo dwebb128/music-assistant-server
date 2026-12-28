@@ -16,6 +16,7 @@ from contextlib import AsyncExitStack, ExitStack, contextmanager, suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, cast
 
+import aiohttp
 import shortuuid
 from music_assistant_models.auth import Scope
 from music_assistant_models.enums import (
@@ -83,6 +84,7 @@ from music_assistant.controllers.player_queues.constants import (
     DEFAULT_AUTOPLAY_ENABLED,
     DEFAULT_CROSSFADE_ENABLED,
     DEFAULT_PAUSE_TIMEOUT,
+    NEWER_RESUME_POINT_MIN_SECONDS,
     NEXT_ITEM_REPLACE_MARGIN,
     PAUSE_TIMEOUT_RANGE,
     PLAYBACK_START_TIMEOUT,
@@ -1558,6 +1560,8 @@ class PlayerQueuesController(
             resume_pos = 0
         else:
             resume_pos = queue.resume_pos or self._last_played_position(queue)
+            if resume_item is not None and not queue.ended:
+                resume_pos = await self._newest_resume_position(resume_item, resume_pos)
 
         if queue.ended and len(queue_items) > 0:
             # the queue played to its end and is parked on its last item,
@@ -3446,6 +3450,48 @@ class PlayerQueuesController(
         ):
             return None
         return protocol
+
+    async def _newest_resume_position(self, queue_item: QueueItem, queue_position: float) -> float:
+        """
+        Return where a resumed audiobook or podcast episode goes on: its newest resume point.
+
+        Another app that plays it from the same music source can have moved it on since this
+        queue played it. Any other item, or one whose resume point can not be read, resumes at
+        the position the queue left it at.
+
+        :param queue_item: The item the queue resumes.
+        :param queue_position: The position the queue left the item at, in seconds.
+        """
+        media_item = queue_item.media_item
+        if not isinstance(media_item, Audiobook | PodcastEpisode):
+            return queue_position
+        try:
+            fully_played, position_ms = await self.mass.music.get_resume_position(
+                media_item, userid=queue_item.userid
+            )
+        except (MusicAssistantError, aiohttp.ClientError, OSError, TimeoutError) as err:
+            # a music source that can not be reached must not keep the queue from resuming
+            self.logger.debug(
+                "Could not read the resume point of %s, resuming where the queue left it: %s",
+                queue_item.name,
+                err,
+            )
+            return queue_position
+        newest_position = max(0.0, (position_ms - 500) / 1000)
+        if (
+            fully_played
+            or not position_ms
+            or abs(newest_position - queue_position) < NEWER_RESUME_POINT_MIN_SECONDS
+        ):
+            return queue_position
+        self.logger.info(
+            "Resuming %s at %ds, where it was last played, instead of at %ds",
+            queue_item.name,
+            newest_position,
+            queue_position,
+        )
+        media_item.resume_position_ms = position_ms
+        return newest_position
 
     async def _seek_in_file(
         self, queue: PlayerQueue, protocol: PlayerProtocol, position: int

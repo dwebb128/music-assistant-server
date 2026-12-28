@@ -238,3 +238,6 @@ LOST_FLOW_RESTART_WINDOW = 600
 # A queue stops once this many of its items in a row got no audio from their source, so it does
 # not run on through its items while a music service or the network is down.
 SOURCE_FAILURE_LIMIT = 3
+# An audiobook or podcast episode resumes at a resume point another app set only when it lies at
+# least this many seconds from where the queue left it, so a resume within one app stays put.
+NEWER_RESUME_POINT_MIN_SECONDS = 5
