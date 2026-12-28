@@ -813,14 +813,11 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             )
 
         fully_played = bool(getattr(plex_album, "viewCount", 0) > 0)
-        plex_tracks = await self._get_sorted_tracks(plex_album)
-        # a Plex client reports its progress on a track, which need not change the album's
-        # lastViewedAt: the newest of them all is when the book was last listened to
-        timestamp = _newest_view_time([plex_album, *plex_tracks])
+        timestamp = getattr(plex_album, "lastViewedAt", None)
+        if timestamp is not None and timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=UTC)
 
-        resume_position_ms = await self._calc_resume_position_ms(
-            plex_album, fully_played, plex_tracks
-        )
+        resume_position_ms = await self._calc_resume_position_ms(plex_album, fully_played)
         return fully_played, resume_position_ms, timestamp
 
     async def on_playback_progress(
@@ -2456,21 +2453,10 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             markers.append((name, 0.0 if index == 0 else start_ms / 1000.0, end_ms / 1000.0))
         return markers
 
-    async def _calc_resume_position_ms(
-        self,
-        plex_album: PlexAlbum,
-        fully_played: bool,
-        plex_tracks: list[PlexTrack] | None = None,
-    ) -> int:
-        """
-        Calculate resume position from per-track viewOffset values.
-
-        :param plex_album: The album of the audiobook or podcast.
-        :param fully_played: Whether the album is marked as played.
-        :param plex_tracks: The album's tracks in playing order, if already fetched.
-        """
-        if plex_tracks is None:
-            plex_tracks = await self._get_sorted_tracks(plex_album)
+    async def _calc_resume_position_ms(self, plex_album: PlexAlbum, fully_played: bool) -> int:
+        """Calculate resume position from per-track viewOffset values."""
+        plex_tracks = cast("list[PlexTrack]", await self._run_async(plex_album.tracks))
+        plex_tracks.sort(key=lambda t: (t.parentIndex or 0, t.trackNumber or 0))
 
         # Per-track durations and viewOffset are in milliseconds (Plex native).
         resume_position_ms = 0
@@ -2911,21 +2897,3 @@ def _get_plex_loudness(audio_stream: PlexAudioStream) -> tuple[float, float | No
             if not isfinite(album_loudness) or album_loudness <= LOUDNESS_MEASUREMENT_MIN_LUFS:
                 album_loudness = None
     return round(loudness, 2), round(album_loudness, 2) if album_loudness is not None else None
-
-
-def _newest_view_time(plex_items: list[PlexAlbum | PlexTrack]) -> datetime | None:
-    """
-    Return the newest lastViewedAt of the given Plex items, in UTC, or None when none has one.
-
-    :param plex_items: The Plex items to look at.
-    """
-    newest: datetime | None = None
-    for plex_item in plex_items:
-        viewed_at = getattr(plex_item, "lastViewedAt", None)
-        if not isinstance(viewed_at, datetime):
-            continue
-        if viewed_at.tzinfo is None:
-            viewed_at = viewed_at.replace(tzinfo=UTC)
-        if newest is None or viewed_at > newest:
-            newest = viewed_at
-    return newest
