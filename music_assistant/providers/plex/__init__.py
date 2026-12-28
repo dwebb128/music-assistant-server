@@ -6,6 +6,7 @@ import asyncio
 import logging
 import random
 import re
+import time
 import warnings
 from asyncio import Task, TaskGroup
 from collections.abc import Awaitable
@@ -72,6 +73,8 @@ from plexapi.base import PlexObject, PlexPartialObject
 from plexapi.myplex import MyPlexAccount
 from plexapi.playlist import Playlist as PlexPlaylist
 from plexapi.server import PlexServer
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from music_assistant.constants import (
     DB_TABLE_PROVIDER_MAPPINGS,
@@ -121,11 +124,13 @@ from music_assistant.providers.plex.constants import (
     MIX_ITEM_PREFIX,
     NOTIFICATION_RECONNECT_DELAY,
     RECOMMENDATIONS_HUB_PARAMS,
+    SERVER_REQUEST_RETRIES,
     STREAM_QUALITY_96,
     STREAM_QUALITY_128,
     STREAM_QUALITY_192,
     STREAM_QUALITY_320,
     STREAM_QUALITY_ORIGINAL,
+    TOKEN_REFRESH_INTERVAL,
 )
 from music_assistant.providers.plex.helpers import (
     AUDIOBOOK_FEATURES,
@@ -227,6 +232,8 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
     _refresh_recommendations_after_sync: bool = False
     _verify_ssl: bool = True
     _server_lost: bool = False
+    # time.monotonic() of the last ping of plex.tv that went through
+    _token_refreshed_at: float | None = None
 
     def __init__(
         self,
@@ -381,6 +388,18 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
         def connect() -> PlexServer:
             try:
                 session = requests.Session()
+                # a remote server, or a router in between, closes a kept-alive connection now
+                # and then: the request goes out again on a new one instead of failing
+                retries = Retry(
+                    total=SERVER_REQUEST_RETRIES,
+                    connect=SERVER_REQUEST_RETRIES,
+                    read=SERVER_REQUEST_RETRIES,
+                    status=0,
+                    backoff_factor=0.5,
+                    raise_on_status=False,
+                )
+                session.mount("https://", HTTPAdapter(max_retries=retries))
+                session.mount("http://", HTTPAdapter(max_retries=retries))
                 session.verify = (
                     bool(self.get_setup_value(CONF_LOCAL_SERVER_VERIFY_CERT))
                     if self.get_setup_value(CONF_LOCAL_SERVER_SSL)
@@ -1213,8 +1232,20 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
         return stream_details
 
     async def get_myplex_account_and_refresh_token(self, auth_token: str) -> MyPlexAccount:
-        """Get a MyPlexAccount object and refresh the token if needed."""
+        """
+        Get a MyPlexAccount object and refresh the token if needed.
+
+        Once the account is known, a failed refresh keeps the current token.
+
+        :param auth_token: The account-level MyPlex token.
+        """
         if auth_token == AUTH_TOKEN_UNAUTH:
+            return self._myplex_account
+        if (
+            self._myplex_account is not None
+            and self._token_refreshed_at is not None
+            and time.monotonic() - self._token_refreshed_at < TOKEN_REFRESH_INTERVAL
+        ):
             return self._myplex_account
 
         def _refresh_plex_token() -> MyPlexAccount:
@@ -1224,7 +1255,18 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             self._myplex_account.ping()
             return self._myplex_account
 
-        return await asyncio.to_thread(_refresh_plex_token)
+        had_account = self._myplex_account is not None
+        try:
+            account = await asyncio.to_thread(_refresh_plex_token)
+        except (plexapi.exceptions.PlexApiException, requests.exceptions.RequestException) as err:
+            if not had_account:
+                raise
+            # plex.tv is not the Plex server: a ping that fails there must not fail the call
+            # it came before, such as the start of a stream
+            self.logger.debug("Could not refresh the plex.tv token, keeping it: %s", err)
+            return self._myplex_account
+        self._token_refreshed_at = time.monotonic()
+        return account
 
     async def set_favorite(
         self, prov_item_id: str, media_type: MediaType, favorite: bool | None

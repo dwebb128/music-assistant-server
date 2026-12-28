@@ -81,3 +81,8 @@ ERR_TRACK_NOT_FOUND = "Track {item_id} not found"
 ERR_ARTIST_INVALID_ID = "Artist does not have a valid ID"
 ERR_NO_ARTIST_FOR_TRACK = "No artist was found for track"
 ERR_SERVER_CONNECTION_LOST = "Lost the connection to the Plex server"
+
+# seconds between two pings of plex.tv that keep the account token from expiring
+TOKEN_REFRESH_INTERVAL = 3600
+# times a request to the Plex server is sent again after the connection to it dropped
+SERVER_REQUEST_RETRIES = 2

@@ -6,11 +6,12 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import plexapi.exceptions
 import pytest
+import requests
 from music_assistant_models.enums import ContentType, MediaType, ProviderFeature, StreamType
 from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import Artist, ItemMapping, ProviderMapping
@@ -917,6 +918,44 @@ class TestStreamDetailsGuards:
 
         assert result == "ok"
         music_provider._myplex_account.ping.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_run_async_pings_plex_tv_once_per_interval(self, music_provider: Any) -> None:
+        """A second Plex API call within the refresh interval should not ping plex.tv again."""
+        music_provider.get_setup_value = MagicMock(return_value="auth_token")
+
+        await music_provider._run_async(lambda: "ok")
+        await music_provider._run_async(lambda: "ok")
+
+        music_provider._myplex_account.ping.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_run_async_survives_failed_plex_tv_ping(self, music_provider: Any) -> None:
+        """A dropped connection to plex.tv should not fail the Plex API call behind it."""
+        music_provider.get_setup_value = MagicMock(return_value="auth_token")
+        music_provider._myplex_account.ping.side_effect = requests.exceptions.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        result = await music_provider._run_async(lambda: "ok")
+
+        assert result == "ok"
+        # the next call tries the ping again, as none went through
+        await music_provider._run_async(lambda: "ok")
+        assert music_provider._myplex_account.ping.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_failed_plex_tv_ping_without_account_raises(self, music_provider: Any) -> None:
+        """Without a known account, a failed plex.tv ping should still fail."""
+        music_provider._myplex_account = None
+        with (
+            patch(
+                "music_assistant.providers.plex.MyPlexAccount",
+                side_effect=requests.exceptions.ConnectionError("no route"),
+            ),
+            pytest.raises(requests.exceptions.ConnectionError),
+        ):
+            await music_provider.get_myplex_account_and_refresh_token("auth_token")
 
     @pytest.mark.asyncio
     async def test_audiobook_stream_rejects_music_library(self, music_provider: Any) -> None:
