@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from typing import Any
 from unittest import mock
@@ -1321,6 +1322,30 @@ class TestGetResumePosition:
         assert fully_played is False
         assert position_ms == 10000 + 15000
         assert timestamp == viewed_at
+
+    @pytest.mark.asyncio
+    async def test_timestamp_in_a_local_time_zone_is_read_as_local(
+        self, audiobook_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A server outside UTC gets the moment Plex recorded, not one hours off."""
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            # the time Chronicle paused at, as plexapi hands it over: naive, in local time
+            plex_epoch = 1798501626
+            naive_local = datetime.fromtimestamp(plex_epoch)  # noqa: DTZ006
+            tracks = _make_tracks({"duration": 10000, "view_offset": 5000})
+            album = _make_album(tracks, key="/library/metadata/100", last_viewed_at=naive_local)
+            audiobook_provider._plex_library.fetchItem = MagicMock(return_value=album)
+
+            _, _, timestamp = await audiobook_provider.get_resume_position(
+                "audiobook:/library/metadata/100", MediaType.AUDIOBOOK
+            )
+        finally:
+            monkeypatch.delenv("TZ")
+            time.tzset()
+
+        assert timestamp == datetime.fromtimestamp(plex_epoch, tz=UTC)
 
     @pytest.mark.asyncio
     async def test_fully_played_audiobook(self, audiobook_provider: Any) -> None:
