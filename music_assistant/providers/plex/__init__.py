@@ -765,9 +765,7 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             # For podcast episodes, progress lives on each individual track.
             # lastViewedAt may be on the parent album; fall back to the track.
             fully_played = bool(getattr(plex_track, "viewCount", 0) > 0)
-            timestamp = getattr(plex_track, "lastViewedAt", None)
-            if timestamp is not None and timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=UTC)
+            timestamp = _last_viewed_at(plex_track)
             resume_position_ms = getattr(plex_track, "viewOffset", 0) or 0
             return fully_played, resume_position_ms, timestamp
         else:
@@ -794,9 +792,7 @@ class PlexProvider(RecommendationPayloadMixin, MusicProvider):
             )
 
         fully_played = bool(getattr(plex_album, "viewCount", 0) > 0)
-        timestamp = getattr(plex_album, "lastViewedAt", None)
-        if timestamp is not None and timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=UTC)
+        timestamp = _last_viewed_at(plex_album)
 
         resume_position_ms = await self._calc_resume_position_ms(plex_album, fully_played)
         return fully_played, resume_position_ms, timestamp
@@ -2742,3 +2738,16 @@ def _get_plex_loudness(audio_stream: PlexAudioStream) -> tuple[float, float | No
             if not isfinite(album_loudness) or album_loudness <= LOUDNESS_MEASUREMENT_MIN_LUFS:
                 album_loudness = None
     return round(loudness, 2), round(album_loudness, 2) if album_loudness is not None else None
+
+
+def _last_viewed_at(plex_item: object) -> datetime | None:
+    """
+    Return when a Plex item was last played, in UTC.
+
+    :param plex_item: The Plex album or track to read the time of.
+    """
+    last_viewed_at: datetime | None = getattr(plex_item, "lastViewedAt", None)
+    if last_viewed_at is None:
+        return None
+    # plexapi gives Plex's epoch timestamps as naive datetimes in the server's local time zone
+    return last_viewed_at.astimezone(UTC)
